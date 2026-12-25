@@ -27,7 +27,8 @@ STITCH_OB_COLUMNS = [
 
 DEFAULT_CONFIG = {
     "smv_column": "auto",
-    "skip_duplicates": True,
+    "duplicate_mode": "rename",  # "rename" | "skip" | "keep"
+    "skip_duplicates": False,
     "op_cutting_dispatch": True,
     "op_line_feeding": True,
     "op_eol_qc": True,
@@ -40,7 +41,11 @@ def load_config():
     if os.path.exists(CONFIG_PATH):
         try:
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                return {**DEFAULT_CONFIG, **json.load(f)}
+                raw = json.load(f)
+                merged = {**DEFAULT_CONFIG, **raw}
+                if "duplicate_mode" not in raw:
+                    merged["duplicate_mode"] = "skip" if raw.get("skip_duplicates", True) else "keep"
+                return merged
         except Exception:
             pass
     return DEFAULT_CONFIG.copy()
@@ -114,6 +119,7 @@ def parse_raw_dataframe(file_path):
 
 def convert_single_ob(file_path, style_name=None, output_folder=None, smv_col="auto",
                       skip_duplicates=True, skip_dup=None,
+                      duplicate_mode=None,
                       op_cutting_dispatch=True,
                       op_line_feeding=True,
                       op_eol_qc=True,
@@ -127,12 +133,20 @@ def convert_single_ob(file_path, style_name=None, output_folder=None, smv_col="a
     - Section is always 'QUALITY CHECK'.
     - Sewing operations machine type is 'SEWING'.
     - Mandatory operations machine type is 'TABLE'.
-    - Skips duplicate operations if enabled.
+    - Duplicate handling modes:
+        - 'rename': Keep duplicate operations and append 2, 3, ... so SAM is preserved.
+        - 'skip': Skip duplicate operations (keep 1st occurrence only).
+        - 'keep': Keep duplicate operations unchanged.
     - Halts extraction immediately upon encountering 'TOTAL' row.
     - Supports individual checkboxes for each mandatory operation.
     """
     if skip_dup is not None:
         skip_duplicates = skip_dup
+    if duplicate_mode is None:
+        duplicate_mode = "skip" if skip_duplicates else "keep"
+    duplicate_mode = str(duplicate_mode).strip().lower()
+    if duplicate_mode not in ("rename", "skip", "keep"):
+        duplicate_mode = "skip" if skip_duplicates else "keep"
     if output_folder is None:
         output_folder = os.path.dirname(file_path) or "."
     if not style_name:
@@ -211,6 +225,7 @@ def convert_single_ob(file_path, style_name=None, output_folder=None, smv_col="a
     seen_ops = set()
     skipped_headers = []
     skipped_duplicates = []
+    renamed_duplicates = []
 
     for idx, row in data_df.iterrows():
         # Check if operations have finished (TOTAL / TOTAL SAM row)
@@ -257,9 +272,22 @@ def convert_single_ob(file_path, style_name=None, output_folder=None, smv_col="a
 
         # Duplicate Operation Check:
         norm_op = " ".join(op_val.upper().split())
-        if skip_duplicates and (norm_op in seen_ops):
-            skipped_duplicates.append(op_val)
-            continue
+        if norm_op in seen_ops:
+            if duplicate_mode == "skip":
+                skipped_duplicates.append(op_val)
+                continue
+            elif duplicate_mode == "rename":
+                suffix = 2
+                candidate = f"{op_val} {suffix}"
+                norm_candidate = " ".join(candidate.upper().split())
+                while norm_candidate in seen_ops:
+                    suffix += 1
+                    candidate = f"{op_val} {suffix}"
+                    norm_candidate = " ".join(candidate.upper().split())
+                renamed_duplicates.append(f"{op_val} -> {candidate}")
+                op_val = candidate
+                norm_op = norm_candidate
+            # 'keep' mode retains the original name unchanged
         seen_ops.add(norm_op)
 
         # Sewing operation machine type is always SEWING as specified
@@ -278,6 +306,8 @@ def convert_single_ob(file_path, style_name=None, output_folder=None, smv_col="a
         log_func(f"  ℹ️ Filtered out {len(skipped_headers)} non-operational section headers (e.g. {skipped_headers[:3]})")
     if skipped_duplicates:
         log_func(f"  ⚠️ Skipped {len(skipped_duplicates)} duplicate operation(s): {skipped_duplicates}")
+    if renamed_duplicates:
+        log_func(f"  ℹ️ Renamed {len(renamed_duplicates)} duplicate operation(s): {renamed_duplicates}")
     log_func(f"  ✅ Extracted {len(raw_operations)} valid sewing operations.")
 
     chain_items = []
@@ -456,6 +486,7 @@ def convert_single_ob(file_path, style_name=None, output_folder=None, smv_col="a
 
 def convert_all(input_folder=INPUT_DIR, output_folder=OUTPUT_DIR, smv_col="auto",
                 skip_duplicates=True,
+                duplicate_mode=None,
                 op_cutting_dispatch=True,
                 op_line_feeding=True,
                 op_eol_qc=True,
@@ -489,6 +520,7 @@ def convert_all(input_folder=INPUT_DIR, output_folder=OUTPUT_DIR, smv_col="auto"
         try:
             res = convert_single_ob(full_p, style, output_folder, smv_col=smv_col,
                                     skip_duplicates=skip_duplicates,
+                                    duplicate_mode=duplicate_mode,
                                     op_cutting_dispatch=op_cutting_dispatch,
                                     op_line_feeding=op_line_feeding,
                                     op_eol_qc=op_eol_qc,
