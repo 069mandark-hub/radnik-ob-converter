@@ -470,12 +470,29 @@ with st.sidebar:
 
     # SECTION 2: DUPLICATE HANDLING
     st.markdown('<div class="sidebar-section-title">Duplicate Handling</div>', unsafe_allow_html=True)
-    skip_duplicates = st.checkbox(
-        "Skip duplicate operations",
-        value=saved_cfg.get("skip_duplicates", True),
-        help="Retain the first occurrence of duplicate operations."
+    dup_mode_labels = {
+        "rename": "Rename duplicates (add 2, 3...)",
+        "skip": "Skip duplicates (keep 1st only)",
+        "keep": "Keep duplicates as-is"
+    }
+    dup_mode_descriptions = {
+        "rename": "Appends 2, 3, etc. to duplicate operation names so all SAM values are preserved.",
+        "skip": "Retains the first occurrence and removes subsequent duplicates.",
+        "keep": "Keeps duplicate operation names unchanged."
+    }
+    dup_mode_keys = list(dup_mode_labels.keys())
+    saved_dup_mode = saved_cfg.get("duplicate_mode")
+    if saved_dup_mode not in dup_mode_keys:
+        saved_dup_mode = "skip" if saved_cfg.get("skip_duplicates", True) else "keep"
+    duplicate_mode = st.selectbox(
+        "Duplicate Handling Mode",
+        options=dup_mode_keys,
+        index=dup_mode_keys.index(saved_dup_mode),
+        format_func=lambda k: dup_mode_labels[k],
+        label_visibility="collapsed",
+        help="Choose how duplicate operation names are handled."
     )
-    st.caption("Retain the first occurrence of duplicate operations.")
+    st.caption(dup_mode_descriptions[duplicate_mode])
 
     st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
 
@@ -503,7 +520,8 @@ with st.sidebar:
     # Auto-save changes immediately to config
     new_cfg = {
         "smv_column": smv_col,
-        "skip_duplicates": skip_duplicates,
+        "duplicate_mode": duplicate_mode,
+        "skip_duplicates": duplicate_mode == "skip",
         "op_cutting_dispatch": op_c,
         "op_line_feeding": op_l,
         "op_eol_qc": op_eol,
@@ -569,10 +587,19 @@ active_ops_num = sum([
     saved_cfg.get("op_tagging", True)
 ])
 
+dup_summary_map = {
+    "rename": "Renamed (2, 3...)",
+    "skip": "Skipped",
+    "keep": "Kept"
+}
+active_dup_mode = saved_cfg.get("duplicate_mode")
+if active_dup_mode not in dup_summary_map:
+    active_dup_mode = "skip" if saved_cfg.get("skip_duplicates", True) else "keep"
+
 st.markdown(f"""
 <div class="config-summary-bar">
     <span class="config-pill"><span class="config-pill-dot"></span> <b>SMV Detection:</b> {saved_cfg.get("smv_column", "auto").upper()}</span>
-    <span class="config-pill"><span class="config-pill-dot"></span> <b>Duplicates:</b> {'Skipped' if saved_cfg.get("skip_duplicates", True) else 'Kept'}</span>
+    <span class="config-pill"><span class="config-pill-dot"></span> <b>Duplicates:</b> {dup_summary_map[active_dup_mode]}</span>
     <span class="config-pill"><span class="config-pill-dot"></span> <b>Mandatory Ops:</b> {active_ops_num} of 6 Active</span>
     <span class="config-pill"><span class="config-pill-dot"></span> <b>Section:</b> QUALITY CHECK</span>
     <span class="config-pill" style="margin-left: auto; color: #2563eb; font-weight: 600;">(Click ☰ at top-left to adjust rules)</span>
@@ -631,7 +658,8 @@ if uploaded_file is not None:
                         style_name=os.path.splitext(file_name)[0],
                         output_folder=tmp_dir,
                         smv_col=saved_cfg.get("smv_column", "auto"),
-                        skip_duplicates=saved_cfg.get("skip_duplicates", True),
+                        duplicate_mode=active_dup_mode,
+                        skip_duplicates=(active_dup_mode == "skip"),
                         op_cutting_dispatch=saved_cfg.get("op_cutting_dispatch", True),
                         op_line_feeding=saved_cfg.get("op_line_feeding", True),
                         op_eol_qc=saved_cfg.get("op_eol_qc", True),
@@ -651,6 +679,7 @@ if uploaded_file is not None:
                     sam_sum = round(df_converted["sam"].sum(), 2)
                     sewing_ops = len(df_converted[df_converted["machine_type"] == "SEWING"])
                     mandatory_ops = len(df_converted[df_converted["machine_type"] == "TABLE"])
+                    dup_notes = [line.strip() for line in logs if "Renamed " in line or "Skipped " in line]
 
                     # Store in session state for instant persistence
                     st.session_state["converted_result"] = {
@@ -661,7 +690,8 @@ if uploaded_file is not None:
                         "total_rows": total_rows,
                         "sam_sum": sam_sum,
                         "sewing_ops": sewing_ops,
-                        "mandatory_ops": mandatory_ops
+                        "mandatory_ops": mandatory_ops,
+                        "dup_notes": dup_notes
                     }
                     st.success("Successfully converted to 29-column Stitch MES format!")
 
@@ -724,6 +754,11 @@ if "converted_result" in st.session_state:
             mime="text/csv",
             key="dl_csv"
         )
+
+    # Duplicate Handling Summary (if any operations were renamed or skipped)
+    for note in res.get("dup_notes", []):
+        clean_note = note.replace("⚠️ ", "").replace("ℹ️ ", "")
+        st.info(clean_note)
 
     # Preview Table
     with st.expander("Preview Standardized 29-Column Table", expanded=False):
